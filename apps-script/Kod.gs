@@ -1,0 +1,530 @@
+/**
+ * AI ANALİZ – Arvento Teknik Performans Raporu anomali motoru (Apps Script v0.2)
+ *
+ * Akış: Gmail'e gelen Arvento raporu (xlsx) -> Google Sheet'e çevir -> marka/model grubu
+ *       -> anomali bul -> kısa HTML mail + detay Excel eki
+ *
+ * Dosyalar: Kod.gs (bu dosya) + Panel.html (yönetim paneli)
+ *
+ * KURULUM (bir kez):
+ *  1. Sol menü "Hizmetler" (+) -> "Drive API" ekle.
+ *  2. "+" -> HTML dosyası -> adı: Panel  -> Panel.html içeriğini yapıştır.
+ *  3. Dağıt -> Yeni dağıtım -> Tür: Web uygulaması
+ *        Şu kullanıcı olarak yürüt: Ben   |   Erişimi olanlar: Yalnızca ben
+ *     Çıkan web uygulaması linki = yönetim paneli. Tüm ayarlar oradan yapılır.
+ */
+
+// ------------------------------------------------------------------ AYARLAR
+// Buradakiler sadece varsayılan değerlerdir; panelden kaydedilen ayarlar bunların üzerine yazılır.
+const VARSAYILAN = {
+  GMAIL_SORGU: 'has:attachment filename:xlsx "Teknik Performans"',
+  ISLENDI_ETIKETI: 'AI-Analiz-Islendi',
+  ALICILAR: [],                          // [{ad, mail, aktif}]
+  GONDEREN: '',                          // boşsa script sahibinin adresi
+  GONDEREN_AD: 'AI ANALİZ',
+  ANOMALI_YOKSA_MAIL_AT: false,
+  TEST_DOSYA_ID: '',
+
+  min_mesafe_km: 300,
+  min_grup_arac: 5,
+  robust_z_esik: 3.0,
+  min_sapma_yuzde: 30,
+  rolanti_oran_min_puan: 8,
+  kritik_sapma_yuzde: 60,
+  mail_max_satir: 5,
+};
+
+var AYAR = JSON.parse(JSON.stringify(VARSAYILAN));
+
+function ayarYukle() {
+  const kayitli = PropertiesService.getScriptProperties().getProperty('AYAR');
+  AYAR = Object.assign(JSON.parse(JSON.stringify(VARSAYILAN)), kayitli ? JSON.parse(kayitli) : {});
+  return AYAR;
+}
+
+function ayarYaz(yeni) {
+  PropertiesService.getScriptProperties().setProperty('AYAR', JSON.stringify(yeni));
+  AYAR = yeni;
+}
+
+const IS_MAKINESI_MARKA = ['JCB', 'HİDROMEK', 'HIDROMEK', 'CASE', 'CAT', 'CATERPILLAR',
+  'HITACHI', 'BOBCAT', 'KOMATSU', 'VOLVO CE'];
+
+const KOLON = {
+  'Plaka': 'plaka',
+  'Mesafe (km)': 'km',
+  'Toplam Yakıt Tüketimi (lt)': 'yakit',
+  'Rölanti Tüketimi': 'rolanti_yakit',
+  'Ortalama Yakıt Tüketimi (lt/100km)': 'lt100',
+  'Araç Markası': 'marka',
+  'Araç Modeli': 'model',
+};
+
+// ------------------------------------------------------------------ ÇALIŞMA GÜNLÜĞÜ (panelde görünür)
+function gunlukEkle(tur, mesaj) {
+  const pr = PropertiesService.getScriptProperties();
+  const g = JSON.parse(pr.getProperty('GUNLUK') || '[]');
+  g.unshift({ zaman: Utilities.formatDate(new Date(), 'Europe/Istanbul', 'dd.MM.yyyy HH:mm'), tur: tur, mesaj: String(mesaj).slice(0, 400) });
+  pr.setProperty('GUNLUK', JSON.stringify(g.slice(0, 30)));
+  (tur === 'HATA' ? console.error : console.log)(mesaj);
+}
+
+// ------------------------------------------------------------------ GİRİŞ NOKTALARI
+/** Zamanlayıcı bunu çalıştırır: Gmail'deki yeni raporları işler. */
+function anaIslem() {
+  ayarYukle();
+  const etiket = etiketAl(AYAR.ISLENDI_ETIKETI);
+  const hataEtiketi = etiketAl(AYAR.ISLENDI_ETIKETI + '-Hata');
+  const sorgu = AYAR.GMAIL_SORGU + ' -label:' + AYAR.ISLENDI_ETIKETI + ' -label:' + AYAR.ISLENDI_ETIKETI + '-Hata';
+  const threadler = GmailApp.search(sorgu, 0, 10);
+  if (!threadler.length) { gunlukEkle('BİLGİ', 'Yeni rapor maili yok.'); return 0; }
+  let islenen = 0;
+  threadler.forEach(function (t) {
+    let hata = false;
+    t.getMessages().forEach(function (m) {
+      m.getAttachments().forEach(function (ek) {
+        if (!/\.xlsx?$/i.test(ek.getName())) return;
+        try {
+          raporuIsle(ek.copyBlob(), ek.getName());
+          islenen++;
+        } catch (e) {
+          hata = true;
+          gunlukEkle('HATA', '"' + m.getSubject() + '" / ' + ek.getName() + ' atlandı: ' + e.message);
+        }
+      });
+    });
+    t.addLabel(hata ? hataEtiketi : etiket);
+  });
+  return islenen;
+}
+
+function etiketAl(ad) {
+  return GmailApp.getUserLabelByName(ad) || GmailApp.createLabel(ad);
+}
+
+/** Test: Drive'daki bir Arvento xlsx dosyasıyla çalıştırır (dosya ID'si panelden girilir). */
+function testDrivedanCalistir() {
+  ayarYukle();
+  if (!AYAR.TEST_DOSYA_ID) throw new Error('Test dosyası ID’si boş. Panelden gir.');
+  const f = DriveApp.getFileById(AYAR.TEST_DOSYA_ID);
+  raporuIsle(f.getBlob(), f.getName());
+}
+
+// ------------------------------------------------------------------ ANA AKIŞ
+function aktifAlicilar() {
+  return (AYAR.ALICILAR || []).filter(function (a) { return a.aktif !== false && a.mail; })
+    .map(function (a) { return a.mail; });
+}
+
+function raporuIsle(blob, ad) {
+  const okunan = raporuOku(blob, ad);
+  const araclar = anomaliBul(temizle(okunan.satirlar));
+  const ozet = { donem: okunan.donem, araclar: araclar };
+  const anomaliler = araclar.filter(function (a) { return a.anomali; });
+
+  if (!anomaliler.length && !AYAR.ANOMALI_YOKSA_MAIL_AT) {
+    gunlukEkle('BİLGİ', okunan.donem + ': anomali yok, mail atılmadı.');
+    return;
+  }
+  const alicilar = aktifAlicilar();
+  if (!alicilar.length) throw new Error('Panelde aktif alıcı yok – mail gönderilemedi.');
+  const mail = mailOlustur(ozet);
+  const ekXlsx = detayExcel(ozet);
+  const secenek = { htmlBody: mail.html, name: AYAR.GONDEREN_AD, attachments: [ekXlsx] };
+  if (AYAR.GONDEREN) secenek.from = AYAR.GONDEREN;
+  GmailApp.sendEmail(alicilar.join(','), mail.konu, 'HTML destekleyen bir istemciyle açın.', secenek);
+  gunlukEkle('GÖNDERİLDİ', mail.konu + ' → ' + alicilar.join(', '));
+}
+
+// ------------------------------------------------------------------ YÖNETİM PANELİ (web uygulaması)
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Panel')
+    .setTitle('AI ANALİZ – Yönetim Paneli')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function panelVerisi() {
+  ayarYukle();
+  let takmaAdlar = [];
+  try { takmaAdlar = GmailApp.getAliases(); } catch (e) {}
+  const tetik = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'anaIslem'; });
+  const pr = PropertiesService.getScriptProperties();
+  return {
+    ayar: AYAR,
+    sahip: Session.getEffectiveUser().getEmail(),
+    takmaAdlar: takmaAdlar,
+    zamanlayici: tetik.length ? { aktif: true, saat: Number(pr.getProperty('ZAMAN_SAAT') || 8) } : { aktif: false },
+    gunluk: JSON.parse(pr.getProperty('GUNLUK') || '[]'),
+  };
+}
+
+function panelAyarKaydet(gelen) {
+  ayarYukle();
+  const yeni = Object.assign({}, AYAR);
+  ['GMAIL_SORGU', 'GONDEREN', 'GONDEREN_AD', 'TEST_DOSYA_ID'].forEach(function (k) {
+    if (k in gelen) yeni[k] = String(gelen[k] || '').trim();
+  });
+  if ('ANOMALI_YOKSA_MAIL_AT' in gelen) yeni.ANOMALI_YOKSA_MAIL_AT = !!gelen.ANOMALI_YOKSA_MAIL_AT;
+  ['min_mesafe_km', 'min_grup_arac', 'robust_z_esik', 'min_sapma_yuzde', 'rolanti_oran_min_puan',
+    'kritik_sapma_yuzde', 'mail_max_satir'].forEach(function (k) {
+    if (k in gelen) {
+      const n = Number(gelen[k]);
+      if (isNaN(n) || n < 0) throw new Error('Geçersiz değer: ' + k);
+      yeni[k] = n;
+    }
+  });
+  if (!yeni.GMAIL_SORGU) throw new Error('Gmail arama sorgusu boş olamaz.');
+  ayarYaz(yeni);
+  return panelVerisi();
+}
+
+const MAIL_RE = /^[^\s@,;'"<>]+@[^\s@,;'"<>]+\.[^\s@,;'"<>]+$/;
+
+function panelAliciEkle(ad, mail) {
+  ayarYukle();
+  mail = String(mail || '').trim().toLowerCase();
+  if (!MAIL_RE.test(mail)) throw new Error('Geçersiz mail adresi: ' + mail);
+  const liste = AYAR.ALICILAR || [];
+  if (liste.some(function (a) { return a.mail === mail; })) throw new Error('Bu adres zaten listede.');
+  liste.push({ ad: String(ad || '').trim(), mail: mail, aktif: true });
+  AYAR.ALICILAR = liste;
+  ayarYaz(AYAR);
+  return panelVerisi();
+}
+
+function panelAliciSil(mail) {
+  ayarYukle();
+  AYAR.ALICILAR = (AYAR.ALICILAR || []).filter(function (a) { return a.mail !== mail; });
+  ayarYaz(AYAR);
+  return panelVerisi();
+}
+
+function panelAliciAktiflik(mail, aktif) {
+  ayarYukle();
+  (AYAR.ALICILAR || []).forEach(function (a) { if (a.mail === mail) a.aktif = !!aktif; });
+  ayarYaz(AYAR);
+  return panelVerisi();
+}
+
+function panelZamanlayici(aktif, saat) {
+  ScriptApp.getProjectTriggers().forEach(function (tr) {
+    if (tr.getHandlerFunction() === 'anaIslem') ScriptApp.deleteTrigger(tr);
+  });
+  if (aktif) {
+    saat = Math.max(0, Math.min(23, Number(saat) || 8));
+    ScriptApp.newTrigger('anaIslem').timeBased().everyDays(1).atHour(saat).inTimezone('Europe/Istanbul').create();
+    PropertiesService.getScriptProperties().setProperty('ZAMAN_SAAT', String(saat));
+    gunlukEkle('BİLGİ', 'Otomatik kontrol açıldı: her gün ' + saat + ':00 civarı.');
+  } else {
+    gunlukEkle('BİLGİ', 'Otomatik kontrol kapatıldı.');
+  }
+  return panelVerisi();
+}
+
+function panelSimdiCalistir() {
+  const n = anaIslem();
+  return { islenen: n, veri: panelVerisi() };
+}
+
+function panelTestDosyasi() {
+  try {
+    testDrivedanCalistir();
+  } catch (e) {
+    gunlukEkle('HATA', 'Test: ' + e.message);
+    throw e;
+  }
+  return panelVerisi();
+}
+
+function panelTestMaili() {
+  ayarYukle();
+  const alicilar = aktifAlicilar();
+  if (!alicilar.length) throw new Error('Aktif alıcı yok.');
+  const secenek = { name: AYAR.GONDEREN_AD, htmlBody:
+    '<div style="font-family:Segoe UI,Arial;color:#1b2a41"><b>AI ANALİZ</b> test maili.<br>' +
+    'Bu adres uyarı listesine eklendi; anomali bulunduğunda buraya kısa özet gelecek.</div>' };
+  if (AYAR.GONDEREN) secenek.from = AYAR.GONDEREN;
+  GmailApp.sendEmail(alicilar.join(','), '✅ AI ANALİZ – test maili', 'AI ANALİZ test maili', secenek);
+  gunlukEkle('GÖNDERİLDİ', 'Test maili → ' + alicilar.join(', '));
+  return panelVerisi();
+}
+
+// ------------------------------------------------------------------ 1. OKUMA
+function raporuOku(blob, ad) {
+  // xlsx -> geçici Google Sheet (Drive API gerekli)
+  if (typeof Drive === 'undefined')
+    throw new Error('Drive API hizmeti ekli değil: Sol menü > Hizmetler (+) > Drive API > Ekle.');
+  const meta = { name: 'tmp_' + ad, title: 'tmp_' + ad, mimeType: 'application/vnd.google-apps.spreadsheet' };
+  const gecici = Drive.Files.create ? Drive.Files.create(meta, blob)          // Drive API v3
+                                    : Drive.Files.insert(meta, blob, { convert: true }); // Drive API v2
+  let sayfalar;
+  try {
+    sayfalar = SpreadsheetApp.openById(gecici.id).getSheets().map(function (sh) {
+      return { ad: sh.getName(), veri: sh.getDataRange().getValues() };
+    });
+  } finally {
+    DriveApp.getFileById(gecici.id).setTrashed(true);
+  }
+
+  // Tüm sayfalarda "Plaka" başlığını ara (boşluk / büyük-küçük harf farkına duyarsız)
+  let veri = null, h = -1;
+  for (let i = 0; i < sayfalar.length && h < 0; i++) {
+    const idxBas = sayfalar[i].veri.findIndex(function (r) {
+      return r.some(function (c) { return norm(c) === 'plaka'; });
+    });
+    if (idxBas >= 0) { veri = sayfalar[i].veri; h = idxBas; }
+  }
+  if (h < 0) {
+    // Teşhis için ne geldiğini günlüğe yaz
+    sayfalar.forEach(function (sp) {
+      console.log('Sayfa "' + sp.ad + '" ilk satırlar: ' +
+        JSON.stringify(sp.veri.slice(0, 5).map(function (r) { return r.slice(0, 8); })));
+    });
+    throw new Error('"Plaka" sütunu bulunamadı – bu ek bir Arvento Teknik Performans Raporu değil gibi görünüyor.');
+  }
+
+  const donem = donemBul(veri, h);
+  const basliklar = veri[h].map(norm);
+  const idx = {};
+  Object.keys(KOLON).forEach(function (k) {
+    const i = basliklar.indexOf(norm(k));
+    if (i < 0) throw new Error('Sütun yok: ' + k + ' | Bulunan başlıklar: ' + basliklar.join(' / '));
+    idx[KOLON[k]] = i;
+  });
+
+  const satirlar = [];
+  for (let r = h + 1; r < veri.length; r++) {
+    const s = veri[r];
+    const plaka = String(s[idx.plaka]).trim();
+    if (!plaka) continue; // alttaki toplam satırı
+    satirlar.push({
+      plaka: plaka,
+      km: sayi(s[idx.km]),
+      yakit: sayi(s[idx.yakit]),
+      rolanti_yakit: sayi(s[idx.rolanti_yakit]),
+      lt100: sayi(s[idx.lt100]),
+      marka: String(s[idx.marka]).trim().toLocaleUpperCase('tr-TR'),
+      model: String(s[idx.model]).trim().toLocaleUpperCase('tr-TR'),
+    });
+  }
+  return { donem: donem, satirlar: satirlar };
+}
+
+function norm(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/[\s\u00a0]+/g, ' ').trim()
+    .replace(/[İIı]/g, 'i').toLowerCase()            // Türkçe I/İ karışıklığına dayanıklı
+    .replace(/ş/g, 's').replace(/ğ/g, 'g').replace(/ü/g, 'u')
+    .replace(/ö/g, 'o').replace(/ç/g, 'c').replace(/\u0307/g, '');
+}
+
+function donemBul(veri, h) {
+  for (let r = 0; r < h; r++) {
+    for (let c = 0; c < veri[r].length; c++) {
+      const m = String(veri[r][c]).match(/(\d{2}\.\d{2}\.\d{4}).*?-\s*(\d{2}\.\d{2}\.\d{4})/);
+      if (m) return m[1] + ' – ' + m[2];
+    }
+  }
+  return 'Bilinmiyor';
+}
+
+function sayi(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(',', '.'));
+  return isNaN(n) ? null : n;
+}
+
+// ------------------------------------------------------------------ 2. TEMİZLEME
+function temizle(araclar) {
+  araclar.forEach(function (a) {
+    a.durum = 'Analiz edildi';
+    a.is_makinesi = IS_MAKINESI_MARKA.indexOf(a.marka) >= 0;
+    a.grup = a.marka + ' ' + a.model;
+    a.rolanti_pay = (a.yakit && a.rolanti_yakit !== null) ? yuvarla(a.rolanti_yakit / a.yakit * 100, 1) : null;
+    if (!a.marka || !a.model) a.durum = 'Marka/model yok – atlandı';
+    else if (a.yakit === null || a.lt100 === null) a.durum = 'Yakıt verisi yok (CAN) – atlandı';
+    else if (!a.is_makinesi && a.km < AYAR.min_mesafe_km) a.durum = AYAR.min_mesafe_km + ' km altı – atlandı';
+  });
+  return araclar;
+}
+
+// ------------------------------------------------------------------ 3. ANOMALİ
+function medyan(dizi) {
+  const s = dizi.slice().sort(function (a, b) { return a - b; });
+  const n = s.length;
+  if (!n) return NaN;
+  return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
+
+function robustZ(dizi) {
+  const med = medyan(dizi);
+  const mad = medyan(dizi.map(function (x) { return Math.abs(x - med); }));
+  return dizi.map(function (x) { return mad ? 0.6745 * (x - med) / mad : 0; });
+}
+
+function gruplaGecerli(araclar) {
+  const g = {};
+  araclar.forEach(function (a) {
+    if (a.durum !== 'Analiz edildi') return;
+    (g[a.grup] = g[a.grup] || []).push(a);
+  });
+  return g;
+}
+
+function anomaliBul(araclar) {
+  // a) küçük grupları at
+  let g = gruplaGecerli(araclar);
+  Object.keys(g).forEach(function (k) {
+    if (g[k].length < AYAR.min_grup_arac)
+      g[k].forEach(function (a) { a.durum = 'Grupta ' + AYAR.min_grup_arac + "'ten az araç – atlandı"; });
+  });
+
+  // b) veri sağlığı: sensör/CAN hatası gibi duran değerler anomali sayılmaz
+  g = gruplaGecerli(araclar);
+  Object.keys(g).forEach(function (k) {
+    const med = medyan(g[k].map(function (a) { return a.lt100; }));
+    g[k].forEach(function (a) {
+      const supheli = a.rolanti_pay > 100 || a.rolanti_yakit > a.yakit ||
+        (!a.is_makinesi && (a.lt100 < 0.5 * med || a.lt100 > 4 * med));
+      if (supheli) a.durum = 'Veri şüpheli (sensör/CAN) – kontrol';
+    });
+  });
+
+  // c) grup içi robust z-skoru
+  g = gruplaGecerli(araclar);
+  Object.keys(g).forEach(function (k) {
+    const grp = g[k];
+    if (!grp[0].is_makinesi) {
+      const lt = grp.map(function (a) { return a.lt100; });
+      const med = medyan(lt), z = robustZ(lt);
+      grp.forEach(function (a, i) {
+        a.grup_med_lt100 = med; a.z_lt100 = z[i];
+        a.sapma_lt100 = Math.round((a.lt100 / med - 1) * 100);
+      });
+    }
+    const rp = grp.map(function (a) { return a.rolanti_pay; });
+    const medr = medyan(rp), zr = robustZ(rp);
+    grp.forEach(function (a, i) {
+      a.grup_med_rolanti = medr; a.z_rolanti = zr[i];
+      a.fark_rolanti = yuvarla(a.rolanti_pay - medr, 1);
+    });
+  });
+
+  araclar.forEach(function (a) {
+    a.anomali_tuketim = a.z_lt100 >= AYAR.robust_z_esik && a.sapma_lt100 >= AYAR.min_sapma_yuzde;
+    a.anomali_rolanti = a.z_rolanti >= AYAR.robust_z_esik && a.fark_rolanti >= AYAR.rolanti_oran_min_puan;
+    a.anomali = a.anomali_tuketim || a.anomali_rolanti;
+    a.seviye = '';
+    if (a.anomali) {
+      const kritik = (a.anomali_tuketim && a.sapma_lt100 >= AYAR.kritik_sapma_yuzde) ||
+        (a.anomali_rolanti && a.fark_rolanti >= 2 * AYAR.rolanti_oran_min_puan);
+      a.seviye = kritik ? 'KRİTİK' : 'DİKKAT';
+    }
+    a.skor = a.anomali ? Math.max(a.z_lt100 || 0, a.z_rolanti || 0) : 0;
+  });
+  return araclar;
+}
+
+function siraliAnomaliler(araclar) {
+  return araclar.filter(function (a) { return a.anomali; }).sort(function (x, y) {
+    if (x.seviye !== y.seviye) return x.seviye === 'KRİTİK' ? -1 : 1;
+    return y.skor - x.skor;
+  });
+}
+
+// ------------------------------------------------------------------ 4. MAİL
+function yuzdeEk(n) {
+  n = Math.round(n);
+  const birler = { 1: 'i', 2: 'si', 3: 'ü', 4: 'ü', 5: 'i', 6: 'sı', 7: 'si', 8: 'i', 9: 'u' };
+  const onlar = { 1: 'u', 2: 'si', 3: 'u', 4: 'ı', 5: 'si', 6: 'ı', 7: 'i', 8: 'i', 9: 'ı' };
+  let ek;
+  if (n % 10) ek = birler[n % 10];
+  else if (n % 100) ek = onlar[Math.floor(n / 10) % 10];
+  else ek = n ? 'ü' : 'ı';
+  return '%' + n + "'" + ek;
+}
+
+function basHarf(s) {
+  return s.toLocaleLowerCase('tr-TR').replace(/(^|\s)\S/g, function (c) { return c.toLocaleUpperCase('tr-TR'); });
+}
+
+function mailOlustur(ozet) {
+  const an = siraliAnomaliler(ozet.araclar);
+  const nOk = ozet.araclar.filter(function (a) { return a.durum === 'Analiz edildi'; }).length;
+  const konu = an.length
+    ? '⚠️ Tüm Filo – ' + ozet.donem + ': ' + an.length + ' araçta tüketim anomalisi'
+    : '✅ Tüm Filo – ' + ozet.donem + ': anomali yok';
+
+  const satirlar = an.slice(0, AYAR.mail_max_satir).map(function (a) {
+    const p = [];
+    if (a.anomali_tuketim)
+      p.push(a.lt100.toFixed(1) + ' Lt/100 km – aynı modelin ortalaması ' + a.grup_med_lt100.toFixed(1) +
+        ', yani <b>%' + a.sapma_lt100 + ' fazla</b>');
+    if (a.anomali_rolanti)
+      p.push('rölanti yakıtı toplamın <b>' + yuzdeEk(a.rolanti_pay) + '</b> (model ortalaması %' +
+        Math.round(a.grup_med_rolanti) + ')');
+    const ikon = a.seviye === 'KRİTİK' ? '🔴' : '🟠';
+    return "<p style='margin:6px 0'>" + ikon + ' <b>' + a.plaka + "</b> <span style='color:#666'>(" +
+      basHarf(a.marka + ' ' + a.model) + ')</span>: ' + p.join('; ') + '</p>';
+  });
+  const kalan = an.length - AYAR.mail_max_satir;
+  if (kalan > 0) satirlar.push("<p style='margin:6px 0;color:#666'>+ " + kalan + ' araç daha (ekteki listede)</p>');
+
+  const html =
+    '<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1b2a41;max-width:620px">' +
+    '<div style="background:#1b2a41;color:#fff;padding:12px 16px;border-bottom:3px solid #c9a227">' +
+    '<b>AI ANALİZ</b> · Yakıt & Rölanti Kontrolü · ' + ozet.donem + '</div>' +
+    '<div style="padding:14px 16px;border:1px solid #e3e6ea;border-top:none">' +
+    '<p style="margin:0 0 10px">' + nOk + ' araç kendi marka/modeliyle kıyaslandı, <b>' + an.length +
+    ' araçta</b> anormal değer bulundu.</p>' + satirlar.join('') +
+    '<p style="margin:14px 0 0;padding:10px;background:#eef6f6;border-left:3px solid #1a8c8c">' +
+    '<b>Öneri:</b> 🔴 araçların yakıt alım kayıtları ve sürücü rölanti alışkanlığı bu hafta kontrol edilsin.</p>' +
+    '<p style="margin:10px 0 0;font-size:12px;color:#888">Detaylı tablo ektedir. Bu mail otomatik oluşturulmuştur.</p>' +
+    '</div></div>';
+  return { konu: konu, html: html };
+}
+
+// ------------------------------------------------------------------ 5. DETAY EXCEL
+function detayExcel(ozet) {
+  const ss = SpreadsheetApp.create('AI_Analiz_Detay_' + ozet.donem.split('–')[0].trim());
+  const bas = ['Plaka', 'Marka', 'Model', 'Mesafe (km)', 'Toplam Yakıt (lt)', 'Lt/100 km', 'Model Medyanı Lt/100',
+    'Sapma %', 'Rölanti Yakıtı (lt)', 'Rölanti Payı %', 'Model Medyanı Rölanti %', 'Seviye', 'Durum'];
+  const satir = function (a) {
+    return [a.plaka, a.marka, a.model, a.km, a.yakit, a.lt100, num(a.grup_med_lt100), num(a.sapma_lt100),
+      a.rolanti_yakit, a.rolanti_pay, num(a.grup_med_rolanti), a.seviye, a.durum];
+  };
+
+  const an = siraliAnomaliler(ozet.araclar);
+  sayfaYaz(ss.getSheets()[0].setName('Anomaliler'), ozet.donem, bas, an.map(satir));
+  sayfaYaz(ss.insertSheet('Tüm Araçlar'), ozet.donem, bas, ozet.araclar.map(satir));
+
+  const sayac = {};
+  ozet.araclar.forEach(function (a) { sayac[a.durum] = (sayac[a.durum] || 0) + 1; });
+  sayfaYaz(ss.insertSheet('Veri Kalitesi'), ozet.donem, ['Durum', 'Araç Sayısı'],
+    Object.keys(sayac).map(function (k) { return [k, sayac[k]]; }));
+  SpreadsheetApp.flush();
+
+  const url = 'https://docs.google.com/spreadsheets/d/' + ss.getId() + '/export?format=xlsx';
+  const blob = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } })
+    .getBlob().setName(ss.getName() + '.xlsx');
+  DriveApp.getFileById(ss.getId()).setTrashed(true);
+  return blob;
+}
+
+function sayfaYaz(sh, donem, bas, veri) {
+  sh.getRange(1, 1).setValue('AI ANALİZ – ' + sh.getName() + ' · ' + donem)
+    .setFontWeight('bold').setFontSize(13).setFontColor('#1B2A41');
+  sh.getRange(3, 1, 1, bas.length).setValues([bas]).setFontWeight('bold')
+    .setFontColor('#FFFFFF').setBackground('#1B2A41').setWrap(true);
+  if (veri.length) sh.getRange(4, 1, veri.length, bas.length).setValues(veri);
+  sh.setFrozenRows(3);
+  const si = bas.indexOf('Seviye');
+  if (si >= 0) veri.forEach(function (r, i) {
+    const renk = r[si] === 'KRİTİK' ? '#F8D7DA' : r[si] === 'DİKKAT' ? '#FFE8CC' : null;
+    if (renk) sh.getRange(4 + i, 1, 1, bas.length).setBackground(renk);
+  });
+  sh.autoResizeColumns(1, bas.length);
+}
+
+function num(v) { return (v === undefined || v === null || isNaN(v)) ? '' : yuvarla(v, 2); }
+function yuvarla(v, d) { const p = Math.pow(10, d); return Math.round(v * p) / p; }

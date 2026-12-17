@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  :root { --lacivert:#1b2a41; --altin:#c9a227; --teal:#1a8c8c; --zemin:#f4f6f9; --cizgi:#e3e6ea;
+          --kirmizi:#c0392b; --yesil:#2e8b57; --gri:#6b7685; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Roboto,Arial,sans-serif; background:var(--zemin); color:var(--lacivert); font-size:14px; }
+  header { background:var(--lacivert); color:#fff; padding:16px 24px; border-bottom:3px solid var(--altin);
+           display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
+  header h1 { margin:0; font-size:18px; letter-spacing:.5px; }
+  header h1 span { color:var(--altin); }
+  header small { color:#aab4c3; }
+  main { max-width:1100px; margin:20px auto; padding:0 16px; display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .kart { background:#fff; border:1px solid var(--cizgi); border-radius:8px; padding:18px; }
+  .kart.genis { grid-column:1 / -1; }
+  .kart h2 { margin:0 0 14px; font-size:15px; display:flex; align-items:center; gap:8px; }
+  .kart h2::before { content:""; width:4px; height:16px; background:var(--altin); border-radius:2px; }
+  label { display:block; font-size:12px; color:var(--gri); margin:10px 0 4px; }
+  input[type=text], input[type=email], input[type=number], select {
+    width:100%; padding:8px 10px; border:1px solid var(--cizgi); border-radius:6px; font:inherit; color:inherit; }
+  input:focus, select:focus { outline:2px solid var(--teal); outline-offset:-1px; border-color:var(--teal); }
+  .satir { display:flex; gap:8px; align-items:flex-end; }
+  .satir > * { flex:1; }
+  .satir > button { flex:0 0 auto; }
+  button { font:inherit; border:none; border-radius:6px; padding:9px 14px; cursor:pointer; background:var(--lacivert); color:#fff; }
+  button.ikincil { background:#fff; color:var(--lacivert); border:1px solid var(--cizgi); }
+  button.teal { background:var(--teal); }
+  button.sil { background:none; color:var(--kirmizi); padding:4px 8px; }
+  button:disabled { opacity:.5; cursor:wait; }
+  table { width:100%; border-collapse:collapse; margin-top:12px; }
+  th { text-align:left; font-size:12px; color:var(--gri); font-weight:600; padding:6px 8px; border-bottom:1px solid var(--cizgi); }
+  td { padding:8px; border-bottom:1px solid var(--cizgi); }
+  tr.pasif td { color:#aab; }
+  .bos { color:var(--gri); padding:14px 8px; text-align:center; }
+  .anahtar { display:flex; align-items:center; gap:8px; margin-top:12px; font-size:13px; }
+  .durum { display:inline-block; padding:3px 10px; border-radius:12px; font-size:12px; font-weight:600; }
+  .durum.acik { background:#e3f4ea; color:var(--yesil); }
+  .durum.kapali { background:#fbe9e7; color:var(--kirmizi); }
+  .izgara { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+  .butonlar { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  .ipucu { font-size:12px; color:var(--gri); margin-top:6px; line-height:1.4; }
+  .log { max-height:260px; overflow:auto; font-size:13px; }
+  .log div { padding:6px 0; border-bottom:1px dashed var(--cizgi); display:flex; gap:10px; }
+  .log time { color:var(--gri); white-space:nowrap; }
+  .etiket { font-size:11px; font-weight:700; padding:1px 6px; border-radius:4px; white-space:nowrap; align-self:flex-start; }
+  .etiket.HATA { background:#fbe9e7; color:var(--kirmizi); }
+  .etiket.GÖNDERİLDİ { background:#e3f4ea; color:var(--yesil); }
+  .etiket.BİLGİ { background:#e8f1f8; color:#2c5d8a; }
+  #bildirim { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); padding:10px 18px; border-radius:6px;
+              color:#fff; font-size:13px; display:none; max-width:90%; box-shadow:0 4px 14px rgba(0,0,0,.15); }
+  @media (max-width:800px) { main { grid-template-columns:1fr; } .izgara { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI <span>ANALİZ</span> · Yönetim Paneli</h1>
+  <small id="sahip">Yükleniyor…</small>
+</header>
+
+<main>
+  <!-- ALICILAR -->
+  <section class="kart genis">
+    <h2>Uyarı Alıcıları</h2>
+    <div class="satir">
+      <div><label for="yeniAd">Ad / Birim</label><input type="text" id="yeniAd" placeholder="Örn. Park Bahçeler – Ahmet Yılmaz"></div>
+      <div><label for="yeniMail">Mail adresi</label><input type="email" id="yeniMail" placeholder="ornek@hatay.bel.tr"></div>
+      <button id="ekleBtn" onclick="aliciEkle()">+ Ekle</button>
+    </div>
+    <table>
+      <thead><tr><th>Ad / Birim</th><th>Mail</th><th style="width:90px">Aktif</th><th style="width:60px"></th></tr></thead>
+      <tbody id="aliciListesi"><tr><td colspan="4" class="bos">Yükleniyor…</td></tr></tbody>
+    </table>
+    <div class="butonlar">
+      <button class="ikincil" onclick="calistir('panelTestMaili', 'Test maili gönderildi.')">Aktif alıcılara test maili gönder</button>
+    </div>
+  </section>
+
+  <!-- GÖNDERİM -->
+  <section class="kart">
+    <h2>Gönderim</h2>
+    <label for="gonderen">Gönderen adres</label>
+    <select id="gonderen"></select>
+    <div class="ipucu">Listede sadece Gmail'de "Farklı gönder" olarak tanımlı adresler çıkar. Yeni adres için Gmail › Ayarlar › Hesaplar › "Başka bir e-posta adresi ekle".</div>
+    <label for="gonderenAd">Gönderen adı</label>
+    <input type="text" id="gonderenAd">
+    <div class="anahtar"><input type="checkbox" id="anomaliYoksa"><label for="anomaliYoksa" style="margin:0;color:inherit">Anomali yoksa da "her şey normal" maili gönder</label></div>
+    <div class="butonlar"><button onclick="ayarKaydet()">Kaydet</button></div>
+  </section>
+
+  <!-- KAYNAK + ZAMANLAMA -->
+  <section class="kart">
+    <h2>Rapor Kaynağı & Otomatik Çalışma</h2>
+    <label for="sorgu">Gmail arama sorgusu (rapor maillerini bulur)</label>
+    <input type="text" id="sorgu">
+    <div class="ipucu">Örn: <code>from:rapor@arvento.com has:attachment filename:xlsx</code> · İşlenen mailler otomatik etiketlenir, tekrar işlenmez.</div>
+    <label>Otomatik kontrol</label>
+    <div class="satir">
+      <div><span id="zamanDurum" class="durum kapali">Kapalı</span></div>
+      <div><select id="saat"></select></div>
+      <button class="teal" id="zamanBtn" onclick="zamanlayici()">Aç</button>
+    </div>
+    <div class="butonlar">
+      <button onclick="ayarKaydet()">Kaydet</button>
+      <button class="ikincil" onclick="calistir('panelSimdiCalistir', null)">Gmail'i şimdi kontrol et</button>
+    </div>
+  </section>
+
+  <!-- EŞİKLER -->
+  <section class="kart">
+    <h2>Anomali Eşikleri</h2>
+    <div class="izgara">
+      <div><label for="robust_z_esik">Z-skoru eşiği</label><input type="number" step="0.1" id="robust_z_esik"></div>
+      <div><label for="min_sapma_yuzde">Tüketim: min. sapma (%)</label><input type="number" id="min_sapma_yuzde"></div>
+      <div><label for="rolanti_oran_min_puan">Rölanti: min. fark (puan)</label><input type="number" id="rolanti_oran_min_puan"></div>
+      <div><label for="kritik_sapma_yuzde">Kritik (🔴) sapma (%)</label><input type="number" id="kritik_sapma_yuzde"></div>
+      <div><label for="min_mesafe_km">Min. mesafe (km)</label><input type="number" id="min_mesafe_km"></div>
+      <div><label for="min_grup_arac">Min. araç / model grubu</label><input type="number" id="min_grup_arac"></div>
+      <div><label for="mail_max_satir">Mailde en fazla araç</label><input type="number" id="mail_max_satir"></div>
+    </div>
+    <div class="ipucu">Z-skoru düşürülürse daha çok araç yakalanır ama yanlış alarm artar. 3,0 dengeli başlangıçtır.</div>
+    <div class="butonlar"><button onclick="ayarKaydet()">Kaydet</button></div>
+  </section>
+
+  <!-- TEST -->
+  <section class="kart">
+    <h2>Test</h2>
+    <label for="testId">Drive'daki örnek rapor (dosya ID'si veya linki)</label>
+    <input type="text" id="testId" placeholder="https://drive.google.com/file/d/…">
+    <div class="ipucu">Rapor analiz edilir ve sonuç aktif alıcılara gerçek mail olarak gider.</div>
+    <div class="butonlar">
+      <button onclick="testCalistir()">Kaydet ve test et</button>
+    </div>
+  </section>
+
+  <!-- GÜNLÜK -->
+  <section class="kart genis">
+    <h2>Son Çalışmalar</h2>
+    <div class="log" id="gunluk"><div class="bos">Henüz kayıt yok.</div></div>
+  </section>
+</main>
+
+<div id="bildirim"></div>
+
+<script>
+  let VERI = null;
+  const ESIKLER = ['robust_z_esik','min_sapma_yuzde','rolanti_oran_min_puan','kritik_sapma_yuzde','min_mesafe_km','min_grup_arac','mail_max_satir'];
+
+  function $(id) { return document.getElementById(id); }
+  function kacis(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  function bildir(mesaj, hata) {
+    const b = $('bildirim');
+    b.textContent = mesaj; b.style.background = hata ? '#c0392b' : '#1a8c8c'; b.style.display = 'block';
+    clearTimeout(bildir.t); bildir.t = setTimeout(() => b.style.display = 'none', hata ? 7000 : 3500);
+  }
+
+  function sunucu(fn, ...args) {
+    document.querySelectorAll('button').forEach(b => b.disabled = true);
+    return new Promise((ok, red) => {
+      google.script.run
+        .withSuccessHandler(r => { document.querySelectorAll('button').forEach(b => b.disabled = false); ok(r); })
+        .withFailureHandler(e => { document.querySelectorAll('button').forEach(b => b.disabled = false);
+                                   bildir(e.message || String(e), true); red(e); })[fn](...args);
+    });
+  }
+
+  function ciz(v) {
+    VERI = v;
+    const a = v.ayar;
+    $('sahip').textContent = 'Hesap: ' + v.sahip;
+
+    // alıcılar
+    const L = a.ALICILAR || [];
+    $('aliciListesi').innerHTML = L.length ? L.map(x => `
+      <tr class="${x.aktif === false ? 'pasif' : ''}">
+        <td>${kacis(x.ad) || '<span style="color:#aab">—</span>'}</td>
+        <td>${kacis(x.mail)}</td>
+        <td><input type="checkbox" ${x.aktif === false ? '' : 'checked'} onchange="aktiflik('${kacis(x.mail)}', this.checked)"></td>
+        <td><button class="sil" title="Sil" onclick="aliciSil('${kacis(x.mail)}')">✕</button></td>
+      </tr>`).join('') : '<tr><td colspan="4" class="bos">Henüz alıcı yok. Yukarıdan ekleyin – alıcı olmadan uyarı maili gitmez.</td></tr>';
+
+    // gönderen
+    const secenekler = [{ v:'', t: v.sahip + ' (varsayılan)' }].concat((v.takmaAdlar || []).map(x => ({ v:x, t:x })));
+    if (a.GONDEREN && !secenekler.some(s => s.v === a.GONDEREN)) secenekler.push({ v:a.GONDEREN, t:a.GONDEREN + ' (Gmail’de tanımlı değil!)' });
+    $('gonderen').innerHTML = secenekler.map(s => `<option value="${kacis(s.v)}">${kacis(s.t)}</option>`).join('');
+    $('gonderen').value = a.GONDEREN || '';
+    $('gonderenAd').value = a.GONDEREN_AD || '';
+    $('anomaliYoksa').checked = !!a.ANOMALI_YOKSA_MAIL_AT;
+
+    // kaynak + zaman
+    $('sorgu').value = a.GMAIL_SORGU || '';
+    if (!$('saat').options.length)
+      $('saat').innerHTML = Array.from({length:24}, (_, h) => `<option value="${h}">Her gün ${String(h).padStart(2,'0')}:00</option>`).join('');
+    const z = v.zamanlayici;
+    $('zamanDurum').textContent = z.aktif ? 'Açık · ' + String(z.saat).padStart(2,'0') + ':00' : 'Kapalı';
+    $('zamanDurum').className = 'durum ' + (z.aktif ? 'acik' : 'kapali');
+    $('saat').value = z.aktif ? z.saat : 8;
+    $('zamanBtn').textContent = z.aktif ? 'Kapat' : 'Aç';
+
+    // eşikler + test
+    ESIKLER.forEach(k => $(k).value = a[k]);
+    $('testId').value = a.TEST_DOSYA_ID || '';
+
+    // günlük
+    const G = v.gunluk || [];
+    $('gunluk').innerHTML = G.length ? G.map(g =>
+      `<div><time>${kacis(g.zaman)}</time><span class="etiket ${kacis(g.tur)}">${kacis(g.tur)}</span><span>${kacis(g.mesaj)}</span></div>`
+    ).join('') : '<div class="bos">Henüz kayıt yok.</div>';
+  }
+
+  function yukle() { sunucu('panelVerisi').then(ciz); }
+
+  function aliciEkle() {
+    const ad = $('yeniAd').value, mail = $('yeniMail').value;
+    if (!mail.trim()) { bildir('Mail adresi girin.', true); return; }
+    sunucu('panelAliciEkle', ad, mail).then(v => { $('yeniAd').value = ''; $('yeniMail').value = ''; ciz(v); bildir('Alıcı eklendi.'); });
+  }
+  function aliciSil(mail) {
+    if (!confirm(mail + ' listeden silinsin mi?')) return;
+    sunucu('panelAliciSil', mail).then(v => { ciz(v); bildir('Alıcı silindi.'); });
+  }
+  function aktiflik(mail, durum) { sunucu('panelAliciAktiflik', mail, durum).then(ciz); }
+
+  function formAyarlari() {
+    const o = { GMAIL_SORGU: $('sorgu').value, GONDEREN: $('gonderen').value, GONDEREN_AD: $('gonderenAd').value,
+                ANOMALI_YOKSA_MAIL_AT: $('anomaliYoksa').checked, TEST_DOSYA_ID: dosyaId($('testId').value) };
+    ESIKLER.forEach(k => o[k] = $(k).value);
+    return o;
+  }
+  function dosyaId(s) { const m = String(s).match(/[-\w]{25,}/); return m ? m[0] : String(s).trim(); }
+  function ayarKaydet() { sunucu('panelAyarKaydet', formAyarlari()).then(v => { ciz(v); bildir('Ayarlar kaydedildi.'); }); }
+
+  function zamanlayici() {
+    const ac = !VERI.zamanlayici.aktif;
+    sunucu('panelZamanlayici', ac, $('saat').value).then(v => { ciz(v); bildir(ac ? 'Otomatik kontrol açıldı.' : 'Otomatik kontrol kapatıldı.'); });
+  }
+
+  function calistir(fn, mesaj) {
+    bildir('Çalışıyor…');
+    sunucu(fn).then(r => {
+      if (fn === 'panelSimdiCalistir') { ciz(r.veri); bildir(r.islenen ? r.islenen + ' rapor işlendi.' : 'Yeni rapor bulunamadı – günlüğe bakın.'); }
+      else { ciz(r); bildir(mesaj); }
+    });
+  }
+
+  function testCalistir() {
+    bildir('Test raporu analiz ediliyor…');
+    sunucu('panelAyarKaydet', formAyarlari())
+      .then(() => sunucu('panelTestDosyasi'))
+      .then(v => { ciz(v); bildir('Test tamamlandı – günlüğe ve gelen kutusuna bakın.'); });
+  }
+
+  $('yeniMail').addEventListener('keydown', e => { if (e.key === 'Enter') aliciEkle(); });
+  yukle();
+</script>
+</body>
+</html>
