@@ -7,7 +7,7 @@
  * Dosyalar: Kod.gs (bu dosya) + Panel.html (yönetim paneli)
  *
  * KURULUM (bir kez):
- *  1. Sol menü "Hizmetler" (+) -> "Drive API" ekle.
+ *  1. (İsteğe bağlı) Sol menü "Hizmetler" (+) -> "Drive API": sadece yedek okuma yolu için.
  *  2. "+" -> HTML dosyası -> adı: Panel  -> Panel.html içeriğini yapıştır.
  *  3. Dağıt -> Yeni dağıtım -> Tür: Web uygulaması
  *        Şu kullanıcı olarak yürüt: Ben   |   Erişimi olanlar: Yalnızca ben
@@ -379,22 +379,15 @@ function panelTestMaili() {
 
 // ------------------------------------------------------------------ 1. OKUMA
 function raporuOku(blob, ad) {
-  // xlsx -> geçici Google Sheet (Drive API gerekli)
-  if (typeof Drive === 'undefined')
-    throw new Error('Drive API hizmeti ekli değil: Sol menü > Hizmetler (+) > Drive API > Ekle.');
-  const sheetTuru = 'application/vnd.google-apps.spreadsheet';
-  blob.setContentType(/\.xls$/i.test(ad) ? 'application/vnd.ms-excel'
-    : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  const gecici = Drive.Files.create
-    ? Drive.Files.create({ name: 'tmp_' + ad, mimeType: sheetTuru }, blob)                    // Drive API v3
-    : Drive.Files.insert({ title: 'tmp_' + ad, mimeType: sheetTuru }, blob, { convert: true }); // Drive API v2
+  // 1) Kendi xlsx okuyucumuz (Arvento dosyaları Google dönüştürücüsünde hata verebiliyor)
+  // 2) Olmazsa yedek: Drive API ile Google Sheet'e çevirip oku
   let sayfalar;
   try {
-    sayfalar = SpreadsheetApp.openById(gecici.id).getSheets().map(function (sh) {
-      return { ad: sh.getName(), veri: sh.getDataRange().getValues() };
-    });
-  } finally {
-    DriveApp.getFileById(gecici.id).setTrashed(true);
+    sayfalar = xlsxOku(blob);
+  } catch (e1) {
+    if (typeof Drive === 'undefined') throw new Error('Dosya okunamadı: ' + e1.message);
+    try { sayfalar = sheetCevirOku(blob, ad); }
+    catch (e2) { throw new Error('Dosya okunamadı: ' + e1.message + ' / ' + e2.message); }
   }
 
   // Tüm sayfalarda "Plaka" başlığını ara (boşluk / büyük-küçük harf farkına duyarsız)
@@ -443,6 +436,116 @@ function raporuOku(blob, ad) {
   const m = donem.match(/(\d{2})\.(\d{2})\.(\d{4})/);
   return { donem: donem, sira: m ? m[3] + m[2] + m[1] : '99999999', satirlar: satirlar,
            markaKolonuVar: idx.marka >= 0 && idx.model >= 0, ad: ad };
+}
+
+// ------------------------------------------------------------------ XLSX OKUYUCU (Drive API gerektirmez)
+function xlsxOku(blob) {
+  const zipBlob = blob.copyBlob ? blob.copyBlob() : blob;
+  zipBlob.setContentType('application/zip');
+  const dosyalar = {};
+  Utilities.unzip(zipBlob).forEach(function (f) { dosyalar[f.getName().replace(/^\//, '')] = f; });
+  const metin = function (yol) {
+    const f = dosyalar[yol];
+    return f ? f.getDataAsString('UTF-8').replace(/^\uFEFF/, '') : '';
+  };
+  if (!dosyalar['xl/workbook.xml']) throw new Error('Geçerli bir xlsx değil');
+
+  // ortak metinler
+  const ortak = [];
+  const sst = metin('xl/sharedStrings.xml');
+  sst.replace(/<si\b[^>]*>([\s\S]*?)<\/si>/g, function (_, ic) {
+    let t = '';
+    ic.replace(/<t\b[^>]*>([\s\S]*?)<\/t>/g, function (__, x) { t += x; return ''; });
+    ortak.push(xmlCoz(t));
+    return '';
+  });
+
+  // sayfa listesi ve dosya yolları
+  const iliski = {};
+  metin('xl/_rels/workbook.xml.rels').replace(/<Relationship\b([^>]*)\/?>/g, function (_, at) {
+    const id = (at.match(/\bId="([^"]*)"/) || [])[1], hedef = (at.match(/\bTarget="([^"]*)"/) || [])[1];
+    if (id && hedef) iliski[id] = hedef.charAt(0) === '/' ? hedef.slice(1) : 'xl/' + hedef.replace(/^\.\//, '');
+    return '';
+  });
+  const sayfalar = [];
+  metin('xl/workbook.xml').replace(/<sheet\b([^>]*)\/?>/g, function (_, at) {
+    const ad = xmlCoz((at.match(/\bname="([^"]*)"/) || [])[1] || '');
+    const rid = (at.match(/\br:id="([^"]*)"/) || [])[1];
+    const yol = iliski[rid] || 'xl/worksheets/sheet' + (sayfalar.length + 1) + '.xml';
+    sayfalar.push({ ad: ad, veri: sayfaOku(metin(yol), ortak) });
+    return '';
+  });
+  if (!sayfalar.length) throw new Error('xlsx içinde sayfa bulunamadı');
+  return sayfalar;
+}
+
+function sayfaOku(xml, ortak) {
+  const veri = [];
+  let sonrakiSatir = 0;
+  xml.replace(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g, function (_, rat, ic) {
+    const rm = rat.match(/\br="(\d+)"/);
+    const ri = rm ? Number(rm[1]) - 1 : sonrakiSatir;
+    sonrakiSatir = ri + 1;
+    const satir = [];
+    let sonrakiSutun = 0;
+    (ic || '').replace(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g, function (__, cat, cic) {
+      const ref = (cat.match(/\br="([A-Z]+)\d*"/) || [])[1];
+      const ci = ref ? sutunNo(ref) : sonrakiSutun;
+      sonrakiSutun = ci + 1;
+      const tur = (cat.match(/\bt="([^"]*)"/) || [])[1] || 'n';
+      const v = ((cic || '').match(/<v\b[^>]*>([\s\S]*?)<\/v>/) || [])[1];
+      let deger = '';
+      if (tur === 's') deger = v !== undefined ? (ortak[Number(v)] || '') : '';
+      else if (tur === 'inlineStr') {
+        let t = '';
+        (cic || '').replace(/<t\b[^>]*>([\s\S]*?)<\/t>/g, function (___, x) { t += x; return ''; });
+        deger = xmlCoz(t);
+      }
+      else if (tur === 'str' || tur === 'e') deger = v !== undefined ? xmlCoz(v) : '';
+      else if (tur === 'b') deger = v === '1';
+      else if (v !== undefined && v !== '') { const n = Number(v); deger = isNaN(n) ? xmlCoz(v) : n; }
+      satir[ci] = deger;
+      return '';
+    });
+    for (let i = 0; i < satir.length; i++) if (satir[i] === undefined) satir[i] = '';
+    veri[ri] = satir;
+    return '';
+  });
+  for (let i = 0; i < veri.length; i++) if (!veri[i]) veri[i] = [];
+  return veri;
+}
+
+function sutunNo(harf) {
+  let n = 0;
+  for (let i = 0; i < harf.length; i++) n = n * 26 + (harf.charCodeAt(i) - 64);
+  return n - 1;
+}
+
+function xmlCoz(s) {
+  return String(s).replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, function (m, k) {
+    const kl = k.toLowerCase();
+    if (kl === 'amp') return '&'; if (kl === 'lt') return '<'; if (kl === 'gt') return '>';
+    if (kl === 'quot') return '"'; if (kl === 'apos') return "'";
+    return String.fromCodePoint(kl.charAt(1) === 'x' ? parseInt(kl.slice(2), 16) : parseInt(kl.slice(1), 10));
+  });
+}
+
+/** Yedek yol: Drive API ile Google Sheet'e çevirip okur. */
+function sheetCevirOku(blob, ad) {
+  const sheetTuru = 'application/vnd.google-apps.spreadsheet';
+  const b = blob.copyBlob ? blob.copyBlob() : blob;
+  b.setContentType(/\.xls$/i.test(ad) ? 'application/vnd.ms-excel'
+    : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  const gecici = Drive.Files.create
+    ? Drive.Files.create({ name: 'tmp_' + ad, mimeType: sheetTuru }, b)
+    : Drive.Files.insert({ title: 'tmp_' + ad, mimeType: sheetTuru }, b, { convert: true });
+  try {
+    return SpreadsheetApp.openById(gecici.id).getSheets().map(function (sh) {
+      return { ad: sh.getName(), veri: sh.getDataRange().getValues() };
+    });
+  } finally {
+    DriveApp.getFileById(gecici.id).setTrashed(true);
+  }
 }
 
 function norm(v) {

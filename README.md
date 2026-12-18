@@ -10,7 +10,7 @@ Google Apps Script üzerinde çalışır: raporun geldiği Gmail kutusunu okur, 
    - **Drive klasörü:** klasöre atılan her yeni xlsx rapor bir kez işlenir.
    - **Gmail:** arama sorgusuna uyan, xlsx ekli rapor mailleri. İşlenen mailler etiketlenir.
    Birden fazla rapor varsa eski dönemden yeniye doğru işlenir.
-2. **Okuma** – Ek Google Sheet'e çevrilir; başlık satırı "Plaka" sütunundan bulunur (boşluk, büyük/küçük harf ve Türkçe İ/I farklarına dayanıklı).
+2. **Okuma** – xlsx dosyası script içinde doğrudan okunur (Google dönüştürücüsü gerekmez; Arvento dosyaları dönüştürücüde hata verebiliyor). Başlık satırı "Plaka" sütunundan bulunur (boşluk, büyük/küçük harf ve Türkçe İ/I farklarına dayanıklı).
 3. **Araç kartı hafızası** – Marka/model sütunu olan her rapordan plaka → marka/model eşleşmesi öğrenilir. Arvento'nun bu sütunları vermediği raporlarda (ör. sürücü sütunlu yeni format) eksikler bu hafızadan tamamlanır.
 4. **Temizleme** – Şu araçlar kıyas dışında kalır ve detay raporda gerekçesiyle listelenir:
    - marka/model bilgisi olmayanlar
@@ -37,7 +37,7 @@ Google Apps Script üzerinde çalışır: raporun geldiği Gmail kutusunu okur, 
 1. [script.google.com](https://script.google.com) → **Yeni proje**.
 2. `Kod.gs` içeriğini editördeki `Kod.gs` dosyasına yapıştır.
 3. **+ → HTML** ile `Panel` adında dosya oluştur, `Panel.html` içeriğini yapıştır.
-4. Sol menü **Hizmetler (+) → Drive API** (v3) → Ekle.
+4. *(İsteğe bağlı)* Sol menü **Hizmetler (+) → Drive API** (v3) → Ekle. Sadece yedek okuma yolu için; zorunlu değil.
 5. **Dağıt → Yeni dağıtım → Web uygulaması**
    - Şu kullanıcı olarak yürüt: **Ben**
    - Erişimi olanlar: **Yalnızca ben**
