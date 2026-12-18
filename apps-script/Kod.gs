@@ -382,9 +382,12 @@ function raporuOku(blob, ad) {
   // xlsx -> geçici Google Sheet (Drive API gerekli)
   if (typeof Drive === 'undefined')
     throw new Error('Drive API hizmeti ekli değil: Sol menü > Hizmetler (+) > Drive API > Ekle.');
-  const meta = { name: 'tmp_' + ad, title: 'tmp_' + ad, mimeType: 'application/vnd.google-apps.spreadsheet' };
-  const gecici = Drive.Files.create ? Drive.Files.create(meta, blob)          // Drive API v3
-                                    : Drive.Files.insert(meta, blob, { convert: true }); // Drive API v2
+  const sheetTuru = 'application/vnd.google-apps.spreadsheet';
+  blob.setContentType(/\.xls$/i.test(ad) ? 'application/vnd.ms-excel'
+    : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  const gecici = Drive.Files.create
+    ? Drive.Files.create({ name: 'tmp_' + ad, mimeType: sheetTuru }, blob)                    // Drive API v3
+    : Drive.Files.insert({ title: 'tmp_' + ad, mimeType: sheetTuru }, blob, { convert: true }); // Drive API v2
   let sayfalar;
   try {
     sayfalar = SpreadsheetApp.openById(gecici.id).getSheets().map(function (sh) {
