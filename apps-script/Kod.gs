@@ -135,7 +135,7 @@ function klasordenTopla(raporlar) {
   let sayac = 0;
   while (it.hasNext() && sayac < MAX_DOSYA_PER_CALISMA) {
     const f = it.next();
-    if (!/\.xlsx?$/i.test(f.getName()) || islenen.indexOf(f.getId()) >= 0) continue;
+    if (!raporDosyasiMi(f) || islenen.indexOf(f.getId()) >= 0) continue;
     sayac++;
     const id = f.getId();
     const isaretle = function () {
@@ -144,7 +144,7 @@ function klasordenTopla(raporlar) {
       pr.setProperty('ISLENEN_DOSYALAR', JSON.stringify(l.slice(-300)));
     };
     try {
-      raporlar.push({ okunan: raporuOku(f.getBlob(), f.getName()), bitince: isaretle });
+      raporlar.push({ okunan: driveDosyasiOku(f), bitince: isaretle });
     } catch (e) {
       gunlukEkle('HATA', f.getName() + ' okunamadı: ' + e.message);
       isaretle();
@@ -161,8 +161,28 @@ function etiketAl(ad) {
 function testDrivedanCalistir() {
   ayarYukle();
   if (!AYAR.TEST_DOSYA_ID) throw new Error('Test dosyası ID’si boş. Panelden gir.');
-  const f = DriveApp.getFileById(AYAR.TEST_DOSYA_ID);
-  const okunan = raporuOku(f.getBlob(), f.getName());
+  let f;
+  try { f = DriveApp.getFileById(AYAR.TEST_DOSYA_ID); } catch (e) { f = null; }
+  if (!f || f.getMimeType() === MIME_KLASOR) {
+    // Klasör linki verilmiş: klasördeki tüm raporları (işlenmiş olsalar da) sırayla test et
+    let klasor;
+    try { klasor = DriveApp.getFolderById(AYAR.TEST_DOSYA_ID); }
+    catch (e) { throw new Error('Test linkindeki dosya/klasör açılamadı.'); }
+    const okunanlar = [];
+    const it = klasor.getFiles();
+    while (it.hasNext() && okunanlar.length < MAX_DOSYA_PER_CALISMA) {
+      const d = it.next();
+      if (!raporDosyasiMi(d)) continue;
+      try { okunanlar.push(driveDosyasiOku(d)); }
+      catch (e) { gunlukEkle('HATA', d.getName() + ' okunamadı: ' + e.message); }
+    }
+    if (!okunanlar.length) throw new Error('Klasörde okunabilen rapor bulunamadı.');
+    okunanlar.sort(function (a, b) { return a.sira < b.sira ? -1 : 1; });
+    okunanlar.forEach(kartlariGuncelle);
+    okunanlar.forEach(analizEtVeGonder);
+    return;
+  }
+  const okunan = driveDosyasiOku(f);
   kartlariGuncelle(okunan);
   analizEtVeGonder(okunan);
 }
@@ -378,11 +398,35 @@ function panelTestMaili() {
 }
 
 // ------------------------------------------------------------------ 1. OKUMA
-function raporuOku(blob, ad) {
+const MIME_KLASOR = 'application/vnd.google-apps.folder';
+const MIME_ESHEET = 'application/vnd.google-apps.spreadsheet';
+
+function raporDosyasiMi(f) {
+  return /\.xlsx?$/i.test(f.getName()) || f.getMimeType() === MIME_ESHEET;
+}
+
+/** Drive dosyası: xlsx ise kendimiz okuruz, Google E-Tablo ise doğrudan açarız. */
+function driveDosyasiOku(f) {
+  const tur = f.getMimeType();
+  if (tur === MIME_ESHEET) {
+    const sayfalar = SpreadsheetApp.openById(f.getId()).getSheets().map(function (sh) {
+      return { ad: sh.getName(), veri: sh.getDataRange().getValues() };
+    });
+    return raporuOku(null, f.getName(), sayfalar);
+  }
+  if (tur === MIME_KLASOR) throw new Error('Bu bir klasör; klasör linkini "Rapor Kaynağı" bölümüne yapıştırın.');
+  try {
+    return raporuOku(f.getBlob(), f.getName());
+  } catch (e) {
+    throw new Error(e.message + ' [dosya türü: ' + tur + ', boyut: ' + f.getSize() + ' bayt]');
+  }
+}
+
+function raporuOku(blob, ad, hazirSayfalar) {
   // 1) Kendi xlsx okuyucumuz (Arvento dosyaları Google dönüştürücüsünde hata verebiliyor)
   // 2) Olmazsa yedek: Drive API ile Google Sheet'e çevirip oku
-  let sayfalar;
-  try {
+  let sayfalar = hazirSayfalar;
+  if (!sayfalar) try {
     sayfalar = xlsxOku(blob);
   } catch (e1) {
     if (typeof Drive === 'undefined') throw new Error('Dosya okunamadı: ' + e1.message);
@@ -443,12 +487,16 @@ function xlsxOku(blob) {
   const zipBlob = blob.copyBlob ? blob.copyBlob() : blob;
   zipBlob.setContentType('application/zip');
   const dosyalar = {};
-  Utilities.unzip(zipBlob).forEach(function (f) { dosyalar[f.getName().replace(/^\//, '')] = f; });
+  let parcalar;
+  try { parcalar = Utilities.unzip(zipBlob); }
+  catch (e) { throw new Error('Dosya zip/xlsx değil (' + (blob.getContentType ? blob.getContentType() : '?') + ')'); }
+  parcalar.forEach(function (f) { dosyalar[f.getName().replace(/\\/g, '/').replace(/^\//, '').toLowerCase()] = f; });
   const metin = function (yol) {
-    const f = dosyalar[yol];
+    const f = dosyalar[String(yol).toLowerCase()];
     return f ? f.getDataAsString('UTF-8').replace(/^\uFEFF/, '') : '';
   };
-  if (!dosyalar['xl/workbook.xml']) throw new Error('Geçerli bir xlsx değil');
+  if (!dosyalar['xl/workbook.xml'])
+    throw new Error('Geçerli bir xlsx değil (içerik: ' + Object.keys(dosyalar).slice(0, 6).join(', ') + ')');
 
   // ortak metinler
   const ortak = [];
