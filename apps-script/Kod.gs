@@ -392,7 +392,7 @@ function panelTestMaili() {
     '<div style="font-family:Segoe UI,Arial;color:#1b2a41"><b>AI ANALİZ</b> test maili.<br>' +
     'Bu adres uyarı listesine eklendi; anomali bulunduğunda buraya kısa özet gelecek.</div>' };
   if (AYAR.GONDEREN) secenek.from = AYAR.GONDEREN;
-  GmailApp.sendEmail(alicilar.join(','), '✅ AI ANALİZ – test maili', 'AI ANALİZ test maili', secenek);
+  GmailApp.sendEmail(alicilar.join(','), 'AI ANALİZ – test maili', 'AI ANALİZ test maili', secenek);
   gunlukEkle('GÖNDERİLDİ', 'Test maili → ' + alicilar.join(', '));
   return panelVerisi();
 }
@@ -738,12 +738,19 @@ function basHarf(s) {
   }).join(' ');
 }
 
+// Gmail, Apps Script'ten giden maillerde renkli emojileri bozuyor; renkli nokta HTML ile çizilir.
+const KIRMIZI = '#d93025', TURUNCU = '#f29900';
+function nokta(renk) {
+  return '<span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:' + renk +
+    ';vertical-align:middle;margin:0 6px 2px 0"></span>';
+}
+
 function mailOlustur(ozet) {
   const an = siraliAnomaliler(ozet.araclar);
   const nOk = ozet.araclar.filter(function (a) { return a.durum === 'Analiz edildi'; }).length;
   const konu = an.length
-    ? '⚠️ Tüm Filo – ' + ozet.donem + ': ' + an.length + ' araçta tüketim anomalisi'
-    : '✅ Tüm Filo – ' + ozet.donem + ': anomali yok';
+    ? 'UYARI | Tüm Filo – ' + ozet.donem + ': ' + an.length + ' araçta tüketim anomalisi'
+    : 'Tüm Filo – ' + ozet.donem + ': anomali yok';
 
   const satirlar = an.slice(0, AYAR.mail_max_satir).map(function (a) {
     const p = [];
@@ -753,7 +760,7 @@ function mailOlustur(ozet) {
     if (a.anomali_rolanti)
       p.push('rölanti yakıtı toplamın <b>' + yuzdeEk(a.rolanti_pay) + '</b> (model ortalaması %' +
         Math.round(a.grup_med_rolanti) + ')');
-    const ikon = a.seviye === 'KRİTİK' ? '🔴' : '🟠';
+    const ikon = nokta(a.seviye === 'KRİTİK' ? KIRMIZI : TURUNCU);
     return "<p style='margin:6px 0'>" + ikon + ' <b>' + a.plaka + "</b> <span style='color:#666'>(" +
       basHarf(a.marka + ' ' + a.model) + ')</span>: ' + p.join('; ') + '</p>';
   });
@@ -768,7 +775,8 @@ function mailOlustur(ozet) {
     '<p style="margin:0 0 10px">' + nOk + ' araç kendi marka/modeliyle kıyaslandı, <b>' + an.length +
     ' araçta</b> anormal değer bulundu.</p>' + satirlar.join('') +
     '<p style="margin:14px 0 0;padding:10px;background:#eef6f6;border-left:3px solid #1a8c8c">' +
-    '<b>Öneri:</b> 🔴 araçların yakıt alım kayıtları ve sürücü rölanti alışkanlığı bu hafta kontrol edilsin.</p>' +
+    '<b>Öneri:</b> ' + nokta(KIRMIZI) + 'kritik araçların yakıt alım kayıtları ve sürücü rölanti alışkanlığı bu hafta kontrol edilsin.</p>' +
+    '<p style="margin:8px 0 0;font-size:12px;color:#666">' + nokta(KIRMIZI) + 'Kritik &nbsp;&nbsp;' + nokta(TURUNCU) + 'Dikkat</p>' +
     '<p style="margin:10px 0 0;font-size:12px;color:#888">Detaylı tablo ektedir. Bu mail otomatik oluşturulmuştur.</p>' +
     '</div></div>';
   return { konu: konu, html: html };
