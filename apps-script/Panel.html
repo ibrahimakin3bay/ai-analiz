@@ -93,9 +93,12 @@
   <!-- KAYNAK + ZAMANLAMA -->
   <section class="kart">
     <h2>Rapor Kaynağı & Otomatik Çalışma</h2>
-    <label for="sorgu">Gmail arama sorgusu (rapor maillerini bulur)</label>
+    <label for="klasor">Drive rapor klasörü (link)</label>
+    <input type="text" id="klasor" placeholder="https://drive.google.com/drive/folders/…">
+    <div class="ipucu" id="klasorBilgi">Klasöre atılan her yeni xlsx rapor bir kez işlenir.</div>
+    <label for="sorgu">Gmail arama sorgusu (boş bırakılırsa Gmail'e bakılmaz)</label>
     <input type="text" id="sorgu">
-    <div class="ipucu">Örn: <code>from:rapor@arvento.com has:attachment filename:xlsx</code> · İşlenen mailler otomatik etiketlenir, tekrar işlenmez.</div>
+    <div class="ipucu">Örn: <code>from:rapor@arvento.com has:attachment filename:xlsx</code> · İşlenen mailler etiketlenir, tekrar işlenmez.</div>
     <label>Otomatik kontrol</label>
     <div class="satir">
       <div><span id="zamanDurum" class="durum kapali">Kapalı</span></div>
@@ -104,7 +107,8 @@
     </div>
     <div class="butonlar">
       <button onclick="ayarKaydet()">Kaydet</button>
-      <button class="ikincil" onclick="calistir('panelSimdiCalistir', null)">Gmail'i şimdi kontrol et</button>
+      <button class="ikincil" onclick="calistir('panelSimdiCalistir', null)">Şimdi kontrol et</button>
+      <button class="ikincil" onclick="sifirla()">Klasörü baştan işle</button>
     </div>
   </section>
 
@@ -192,6 +196,10 @@
 
     // kaynak + zaman
     $('sorgu').value = a.GMAIL_SORGU || '';
+    $('klasor').value = a.KLASOR_ID ? 'https://drive.google.com/drive/folders/' + a.KLASOR_ID : '';
+    $('klasorBilgi').innerHTML = a.KLASOR_ID
+      ? '📁 <b>' + kacis(v.klasorAdi) + '</b> · işlenen dosya: ' + v.islenenDosya + ' · araç kartı hafızası: ' + v.kartSayisi + ' araç'
+      : 'Klasöre atılan her yeni xlsx rapor bir kez işlenir.';
     if (!$('saat').options.length)
       $('saat').innerHTML = Array.from({length:24}, (_, h) => `<option value="${h}">Her gün ${String(h).padStart(2,'0')}:00</option>`).join('');
     const z = v.zamanlayici;
@@ -226,12 +234,18 @@
 
   function formAyarlari() {
     const o = { GMAIL_SORGU: $('sorgu').value, GONDEREN: $('gonderen').value, GONDEREN_AD: $('gonderenAd').value,
-                ANOMALI_YOKSA_MAIL_AT: $('anomaliYoksa').checked, TEST_DOSYA_ID: dosyaId($('testId').value) };
+                ANOMALI_YOKSA_MAIL_AT: $('anomaliYoksa').checked, TEST_DOSYA_ID: dosyaId($('testId').value),
+                KLASOR_ID: dosyaId($('klasor').value) };
     ESIKLER.forEach(k => o[k] = $(k).value);
     return o;
   }
   function dosyaId(s) { const m = String(s).match(/[-\w]{25,}/); return m ? m[0] : String(s).trim(); }
   function ayarKaydet() { sunucu('panelAyarKaydet', formAyarlari()).then(v => { ciz(v); bildir('Ayarlar kaydedildi.'); }); }
+
+  function sifirla() {
+    if (!confirm('Klasördeki tüm raporlar bir sonraki kontrolde yeniden işlenip mail atılacak. Devam edilsin mi?')) return;
+    sunucu('panelIslenenleriSifirla').then(v => { ciz(v); bildir('Liste sıfırlandı. "Şimdi kontrol et" ile başlatın.'); });
+  }
 
   function zamanlayici() {
     const ac = !VERI.zamanlayici.aktif;
@@ -239,9 +253,10 @@
   }
 
   function calistir(fn, mesaj) {
-    bildir('Çalışıyor…');
-    sunucu(fn).then(r => {
-      if (fn === 'panelSimdiCalistir') { ciz(r.veri); bildir(r.islenen ? r.islenen + ' rapor işlendi.' : 'Yeni rapor bulunamadı – günlüğe bakın.'); }
+    bildir('Çalışıyor… (birkaç rapor varsa 1-2 dakika sürebilir)');
+    const once = fn === 'panelSimdiCalistir' ? sunucu('panelAyarKaydet', formAyarlari()) : Promise.resolve();
+    once.then(() => sunucu(fn)).then(r => {
+      if (fn === 'panelSimdiCalistir') { ciz(r.veri); bildir(r.islenen ? r.islenen + ' rapor işlendi, mailler gönderildi.' : 'Yeni rapor bulunamadı – günlüğe bakın.'); }
       else { ciz(r); bildir(mesaj); }
     });
   }

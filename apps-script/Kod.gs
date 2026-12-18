@@ -24,6 +24,7 @@ const VARSAYILAN = {
   GONDEREN_AD: 'AI ANALİZ',
   ANOMALI_YOKSA_MAIL_AT: false,
   TEST_DOSYA_ID: '',
+  KLASOR_ID: '',                         // Drive'daki rapor klasörü (boşsa kullanılmaz)
 
   min_mesafe_km: 300,
   min_grup_arac: 5,
@@ -50,6 +51,8 @@ function ayarYaz(yeni) {
 const IS_MAKINESI_MARKA = ['JCB', 'HİDROMEK', 'HIDROMEK', 'CASE', 'CAT', 'CATERPILLAR',
   'HITACHI', 'BOBCAT', 'KOMATSU', 'VOLVO CE'];
 
+const OPSIYONEL_KOLON = ['marka', 'model'];   // Arvento bazı raporlarda bu sütunları vermiyor
+
 const KOLON = {
   'Plaka': 'plaka',
   'Mesafe (km)': 'km',
@@ -70,32 +73,84 @@ function gunlukEkle(tur, mesaj) {
 }
 
 // ------------------------------------------------------------------ GİRİŞ NOKTALARI
-/** Zamanlayıcı bunu çalıştırır: Gmail'deki yeni raporları işler. */
+/** Zamanlayıcı bunu çalıştırır: Gmail'deki ve Drive klasöründeki yeni raporları işler. */
 function anaIslem() {
   ayarYukle();
+  const raporlar = [];        // {okunan, bitince}
+  if (AYAR.GMAIL_SORGU) gmaildenTopla(raporlar);
+  if (AYAR.KLASOR_ID) klasordenTopla(raporlar);
+  if (!raporlar.length) { gunlukEkle('BİLGİ', 'Yeni rapor yok.'); return 0; }
+
+  // Önce eski dönemler: marka/model hafızası eski raporlardan öğrenilip yenilerde kullanılır
+  raporlar.sort(function (a, b) { return a.okunan.sira < b.okunan.sira ? -1 : 1; });
+  raporlar.forEach(function (r) { kartlariGuncelle(r.okunan); });
+
+  let islenen = 0;
+  raporlar.forEach(function (r) {
+    try {
+      analizEtVeGonder(r.okunan);
+      islenen++;
+      r.bitince(true);
+    } catch (e) {
+      gunlukEkle('HATA', r.okunan.ad + ': ' + e.message);
+      r.bitince(false);
+    }
+  });
+  return islenen;
+}
+
+function gmaildenTopla(raporlar) {
   const etiket = etiketAl(AYAR.ISLENDI_ETIKETI);
   const hataEtiketi = etiketAl(AYAR.ISLENDI_ETIKETI + '-Hata');
   const sorgu = AYAR.GMAIL_SORGU + ' -label:' + AYAR.ISLENDI_ETIKETI + ' -label:' + AYAR.ISLENDI_ETIKETI + '-Hata';
-  const threadler = GmailApp.search(sorgu, 0, 10);
-  if (!threadler.length) { gunlukEkle('BİLGİ', 'Yeni rapor maili yok.'); return 0; }
-  let islenen = 0;
-  threadler.forEach(function (t) {
-    let hata = false;
+  GmailApp.search(sorgu, 0, 10).forEach(function (t) {
+    let bekleyen = 0, hata = false;
+    const bitti = function (ok) { if (!ok) hata = true; if (--bekleyen === 0) t.addLabel(hata ? hataEtiketi : etiket); };
     t.getMessages().forEach(function (m) {
       m.getAttachments().forEach(function (ek) {
         if (!/\.xlsx?$/i.test(ek.getName())) return;
         try {
-          raporuIsle(ek.copyBlob(), ek.getName());
-          islenen++;
+          raporlar.push({ okunan: raporuOku(ek.copyBlob(), ek.getName()), bitince: bitti });
+          bekleyen++;
         } catch (e) {
           hata = true;
-          gunlukEkle('HATA', '"' + m.getSubject() + '" / ' + ek.getName() + ' atlandı: ' + e.message);
+          gunlukEkle('HATA', '"' + m.getSubject() + '" / ' + ek.getName() + ' okunamadı: ' + e.message);
         }
       });
     });
-    t.addLabel(hata ? hataEtiketi : etiket);
+    if (!bekleyen) t.addLabel(hata ? hataEtiketi : etiket);
   });
-  return islenen;
+}
+
+const MAX_DOSYA_PER_CALISMA = 6;   // Apps Script 6 dk sınırı için
+
+function klasordenTopla(raporlar) {
+  const pr = PropertiesService.getScriptProperties();
+  const islenen = JSON.parse(pr.getProperty('ISLENEN_DOSYALAR') || '[]');
+  let klasor;
+  try { klasor = DriveApp.getFolderById(AYAR.KLASOR_ID); }
+  catch (e) { gunlukEkle('HATA', 'Rapor klasörü açılamadı – linki kontrol edin.'); return; }
+
+  const it = klasor.getFiles();
+  let sayac = 0;
+  while (it.hasNext() && sayac < MAX_DOSYA_PER_CALISMA) {
+    const f = it.next();
+    if (!/\.xlsx?$/i.test(f.getName()) || islenen.indexOf(f.getId()) >= 0) continue;
+    sayac++;
+    const id = f.getId();
+    const isaretle = function () {
+      const l = JSON.parse(pr.getProperty('ISLENEN_DOSYALAR') || '[]');
+      l.push(id);
+      pr.setProperty('ISLENEN_DOSYALAR', JSON.stringify(l.slice(-300)));
+    };
+    try {
+      raporlar.push({ okunan: raporuOku(f.getBlob(), f.getName()), bitince: isaretle });
+    } catch (e) {
+      gunlukEkle('HATA', f.getName() + ' okunamadı: ' + e.message);
+      isaretle();
+    }
+  }
+  if (it.hasNext()) gunlukEkle('BİLGİ', 'Klasörde işlenmemiş başka raporlar da var; bir sonraki çalışmada işlenecek.');
 }
 
 function etiketAl(ad) {
@@ -107,7 +162,9 @@ function testDrivedanCalistir() {
   ayarYukle();
   if (!AYAR.TEST_DOSYA_ID) throw new Error('Test dosyası ID’si boş. Panelden gir.');
   const f = DriveApp.getFileById(AYAR.TEST_DOSYA_ID);
-  raporuIsle(f.getBlob(), f.getName());
+  const okunan = raporuOku(f.getBlob(), f.getName());
+  kartlariGuncelle(okunan);
+  analizEtVeGonder(okunan);
 }
 
 // ------------------------------------------------------------------ ANA AKIŞ
@@ -116,9 +173,11 @@ function aktifAlicilar() {
     .map(function (a) { return a.mail; });
 }
 
-function raporuIsle(blob, ad) {
-  const okunan = raporuOku(blob, ad);
+function analizEtVeGonder(okunan) {
+  const tamamlanan = kartlariUygula(okunan);
   const araclar = anomaliBul(temizle(okunan.satirlar));
+  if (tamamlanan) gunlukEkle('BİLGİ', okunan.ad + ': marka/model sütunu yok, ' + tamamlanan +
+    ' aracın marka/modeli önceki raporlardan tamamlandı.');
   const ozet = { donem: okunan.donem, araclar: araclar };
   const anomaliler = araclar.filter(function (a) { return a.anomali; });
 
@@ -134,6 +193,57 @@ function raporuIsle(blob, ad) {
   if (AYAR.GONDEREN) secenek.from = AYAR.GONDEREN;
   GmailApp.sendEmail(alicilar.join(','), mail.konu, 'HTML destekleyen bir istemciyle açın.', secenek);
   gunlukEkle('GÖNDERİLDİ', mail.konu + ' → ' + alicilar.join(', '));
+}
+
+// ------------------------------------------------------------------ ARAÇ KARTLARI (plaka -> marka/model hafızası)
+// Marka/model sütunu olan her rapordan öğrenilir; sütunu olmayan raporlarda boşluklar buradan doldurulur.
+const KART_PARCA = 8000;
+
+function kartlariOku() {
+  const pr = PropertiesService.getScriptProperties();
+  const n = Number(pr.getProperty('KART_N') || 0);
+  let json = '';
+  for (let i = 0; i < n; i++) json += pr.getProperty('KART_' + i) || '';
+  try { return json ? JSON.parse(json) : {}; } catch (e) { return {}; }
+}
+
+function kartlariYaz(kart) {
+  const pr = PropertiesService.getScriptProperties();
+  const json = JSON.stringify(kart);
+  const eski = Number(pr.getProperty('KART_N') || 0);
+  const yeni = {};
+  let n = 0;
+  for (let i = 0; i < json.length; i += KART_PARCA) yeni['KART_' + (n++)] = json.slice(i, i + KART_PARCA);
+  yeni.KART_N = String(n);
+  pr.setProperties(yeni);
+  for (let i = n; i < eski; i++) pr.deleteProperty('KART_' + i);
+}
+
+function plakaAnahtar(p) { return String(p).replace(/\s+/g, '').toLocaleUpperCase('tr-TR'); }
+
+function kartlariGuncelle(okunan) {
+  if (!okunan.markaKolonuVar) return 0;
+  const kart = kartlariOku();
+  let degisen = 0;
+  okunan.satirlar.forEach(function (a) {
+    if (!a.marka || !a.model) return;
+    const deger = a.marka + '|' + a.model, k = plakaAnahtar(a.plaka);
+    if (kart[k] !== deger) { kart[k] = deger; degisen++; }
+  });
+  if (degisen) kartlariYaz(kart);
+  return degisen;
+}
+
+function kartlariUygula(okunan) {
+  const eksik = okunan.satirlar.filter(function (a) { return !a.marka || !a.model; });
+  if (!eksik.length) return 0;
+  const kart = kartlariOku();
+  let n = 0;
+  eksik.forEach(function (a) {
+    const v = kart[plakaAnahtar(a.plaka)];
+    if (v) { const p = v.split('|'); a.marka = p[0]; a.model = p[1]; n++; }
+  });
+  return n;
 }
 
 // ------------------------------------------------------------------ YÖNETİM PANELİ (web uygulaması)
@@ -155,13 +265,27 @@ function panelVerisi() {
     takmaAdlar: takmaAdlar,
     zamanlayici: tetik.length ? { aktif: true, saat: Number(pr.getProperty('ZAMAN_SAAT') || 8) } : { aktif: false },
     gunluk: JSON.parse(pr.getProperty('GUNLUK') || '[]'),
+    kartSayisi: Object.keys(kartlariOku()).length,
+    islenenDosya: JSON.parse(pr.getProperty('ISLENEN_DOSYALAR') || '[]').length,
+    klasorAdi: klasorAdi(),
   };
+}
+
+function klasorAdi() {
+  if (!AYAR.KLASOR_ID) return '';
+  try { return DriveApp.getFolderById(AYAR.KLASOR_ID).getName(); } catch (e) { return '(erişilemiyor)'; }
+}
+
+function panelIslenenleriSifirla() {
+  PropertiesService.getScriptProperties().deleteProperty('ISLENEN_DOSYALAR');
+  gunlukEkle('BİLGİ', 'İşlenen dosya listesi sıfırlandı; klasördeki raporlar yeniden işlenecek.');
+  return panelVerisi();
 }
 
 function panelAyarKaydet(gelen) {
   ayarYukle();
   const yeni = Object.assign({}, AYAR);
-  ['GMAIL_SORGU', 'GONDEREN', 'GONDEREN_AD', 'TEST_DOSYA_ID'].forEach(function (k) {
+  ['GMAIL_SORGU', 'GONDEREN', 'GONDEREN_AD', 'TEST_DOSYA_ID', 'KLASOR_ID'].forEach(function (k) {
     if (k in gelen) yeni[k] = String(gelen[k] || '').trim();
   });
   if ('ANOMALI_YOKSA_MAIL_AT' in gelen) yeni.ANOMALI_YOKSA_MAIL_AT = !!gelen.ANOMALI_YOKSA_MAIL_AT;
@@ -173,7 +297,11 @@ function panelAyarKaydet(gelen) {
       yeni[k] = n;
     }
   });
-  if (!yeni.GMAIL_SORGU) throw new Error('Gmail arama sorgusu boş olamaz.');
+  if (!yeni.GMAIL_SORGU && !yeni.KLASOR_ID) throw new Error('Gmail sorgusu ve rapor klasörünün ikisi birden boş olamaz.');
+  if (yeni.KLASOR_ID) {
+    try { DriveApp.getFolderById(yeni.KLASOR_ID).getName(); }
+    catch (e) { throw new Error('Rapor klasörü bulunamadı – linki kontrol edin.'); }
+  }
   ayarYaz(yeni);
   return panelVerisi();
 }
@@ -288,9 +416,11 @@ function raporuOku(blob, ad) {
   const idx = {};
   Object.keys(KOLON).forEach(function (k) {
     const i = basliklar.indexOf(norm(k));
-    if (i < 0) throw new Error('Sütun yok: ' + k + ' | Bulunan başlıklar: ' + basliklar.join(' / '));
+    if (i < 0 && OPSIYONEL_KOLON.indexOf(KOLON[k]) < 0)
+      throw new Error('Sütun yok: ' + k + ' | Bulunan başlıklar: ' + basliklar.join(' / '));
     idx[KOLON[k]] = i;
   });
+  const hucre = function (s, alan) { return idx[alan] >= 0 ? String(s[idx[alan]]).trim().toLocaleUpperCase('tr-TR') : ''; };
 
   const satirlar = [];
   for (let r = h + 1; r < veri.length; r++) {
@@ -303,11 +433,13 @@ function raporuOku(blob, ad) {
       yakit: sayi(s[idx.yakit]),
       rolanti_yakit: sayi(s[idx.rolanti_yakit]),
       lt100: sayi(s[idx.lt100]),
-      marka: String(s[idx.marka]).trim().toLocaleUpperCase('tr-TR'),
-      model: String(s[idx.model]).trim().toLocaleUpperCase('tr-TR'),
+      marka: hucre(s, 'marka'),
+      model: hucre(s, 'model'),
     });
   }
-  return { donem: donem, satirlar: satirlar };
+  const m = donem.match(/(\d{2})\.(\d{2})\.(\d{4})/);
+  return { donem: donem, sira: m ? m[3] + m[2] + m[1] : '99999999', satirlar: satirlar,
+           markaKolonuVar: idx.marka >= 0 && idx.model >= 0, ad: ad };
 }
 
 function norm(v) {
@@ -445,7 +577,11 @@ function yuzdeEk(n) {
 }
 
 function basHarf(s) {
-  return s.toLocaleLowerCase('tr-TR').replace(/(^|\s)\S/g, function (c) { return c.toLocaleUpperCase('tr-TR'); });
+  // Marka adları Latin: FIAT -> Fiat (Fıat değil), HİDROMEK -> Hidromek
+  return s.split(' ').map(function (w) {
+    if (/\d/.test(w)) return w;                                   // 102B, 4CX, ZX33 olduğu gibi kalsın
+    return w.replace(/İ/g, 'i').toLowerCase().replace(/(^|-)\S/g, function (c) { return c.toUpperCase(); });
+  }).join(' ');
 }
 
 function mailOlustur(ozet) {

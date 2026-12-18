@@ -54,7 +54,11 @@ def raporu_oku(yol):
     hdr = ham.index[ham.apply(lambda r: r.astype(str).str.strip().eq("Plaka").any(), axis=1)][0]
     df = pd.read_excel(yol, header=hdr)
     df.columns = [str(c).strip() for c in df.columns]
-    df = df.rename(columns=KOLON)[list(KOLON.values())]
+    df = df.rename(columns=KOLON)
+    for c in KOLON.values():           # Arvento bazı raporlarda marka/model vermiyor
+        if c not in df.columns:
+            df[c] = pd.NA
+    df = df[list(KOLON.values())]
     df = df[df["plaka"].notna()].copy()               # alttaki toplam satırı vb.
     for c in ["marka", "model", "plaka"]:
         df[c] = df[c].astype("string").str.strip().str.upper()

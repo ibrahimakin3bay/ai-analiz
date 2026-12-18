@@ -6,19 +6,23 @@ Google Apps Script üzerinde çalışır: raporun geldiği Gmail kutusunu okur, 
 
 ## Nasıl çalışır
 
-1. **Rapor toplama** – Gmail'de arama sorgusuna uyan, xlsx ekli rapor maillerini bulur. İşlenen mailler etiketlenir, tekrar işlenmez.
+1. **Rapor toplama** – İki kaynak (birlikte veya ayrı kullanılabilir):
+   - **Drive klasörü:** klasöre atılan her yeni xlsx rapor bir kez işlenir.
+   - **Gmail:** arama sorgusuna uyan, xlsx ekli rapor mailleri. İşlenen mailler etiketlenir.
+   Birden fazla rapor varsa eski dönemden yeniye doğru işlenir.
 2. **Okuma** – Ek Google Sheet'e çevrilir; başlık satırı "Plaka" sütunundan bulunur (boşluk, büyük/küçük harf ve Türkçe İ/I farklarına dayanıklı).
-3. **Temizleme** – Şu araçlar kıyas dışında kalır ve detay raporda gerekçesiyle listelenir:
+3. **Araç kartı hafızası** – Marka/model sütunu olan her rapordan plaka → marka/model eşleşmesi öğrenilir. Arvento'nun bu sütunları vermediği raporlarda (ör. sürücü sütunlu yeni format) eksikler bu hafızadan tamamlanır.
+4. **Temizleme** – Şu araçlar kıyas dışında kalır ve detay raporda gerekçesiyle listelenir:
    - marka/model bilgisi olmayanlar
    - yakıt verisi olmayanlar (CAN bağlı değil)
    - minimum km'nin altında kalanlar
    - aynı modelden yeterli araç olmayan gruplar
    - fiziksel olarak imkânsız değer gösterenler (ör. rölanti yakıtı > toplam yakıt) → "Veri şüpheli"
-4. **Anomali tespiti** – Her marka/model grubu kendi içinde, medyan/MAD tabanlı (robust) Z-skoru ile değerlendirilir:
+5. **Anomali tespiti** – Her marka/model grubu kendi içinde, medyan/MAD tabanlı (robust) Z-skoru ile değerlendirilir:
    - **Tüketim:** Lt/100 km, Z ≥ eşik **ve** grup medyanından en az %30 fazla
    - **Rölanti:** rölanti yakıtının toplam yakıttaki payı, Z ≥ eşik **ve** grup medyanından en az 8 puan fazla
    - İş makinelerinde (JCB, Hidromek, Case…) km bazlı tüketim anlamsız olduğundan sadece rölanti payına bakılır.
-5. **Raporlama** – Anomali varsa panelde tanımlı aktif alıcılara kısa bir HTML mail (en fazla 5 araç, 🔴/🟠 seviye) ve detay Excel eki gönderilir.
+6. **Raporlama** – Anomali varsa panelde tanımlı aktif alıcılara kısa bir HTML mail (en fazla 5 araç, 🔴/🟠 seviye) ve detay Excel eki gönderilir.
 
 ## Dosyalar
 
@@ -39,7 +43,7 @@ Google Apps Script üzerinde çalışır: raporun geldiği Gmail kutusunu okur, 
    - Erişimi olanlar: **Yalnızca ben**
 6. Verilen web uygulaması linki yönetim panelidir. Panelden:
    - en az bir **alıcı** ekle ve test maili gönder,
-   - **Gmail arama sorgusunu** rapor maillerine göre ayarla (ör. `from:rapor@... has:attachment filename:xlsx`),
+   - **Drive rapor klasörünün** linkini yapıştır ve/veya **Gmail arama sorgusunu** rapor maillerine göre ayarla (ör. `from:rapor@... has:attachment filename:xlsx`),
    - **otomatik kontrolü** aç ve saatini seç.
 
 > Koda değişiklik yaptıktan sonra panelin güncellenmesi için: **Dağıt → Dağıtımları yönet → ✏️ → Sürüm: Yeni sürüm**.
